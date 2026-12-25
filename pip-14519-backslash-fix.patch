@@ -1,0 +1,67 @@
+diff --git a/news/14519.bugfix.rst b/news/14519.bugfix.rst
+new file mode 100644
+index 0000000..33a5058
+--- /dev/null
++++ b/news/14519.bugfix.rst
+@@ -0,0 +1,2 @@
++Only treat an unescaped trailing backslash in a requirements file as a line
++continuation, and keep backslashes at the start of a continued line.
+diff --git a/src/pip/_internal/req/req_file.py b/src/pip/_internal/req/req_file.py
+index 400bb86..6e7631d 100644
+--- a/src/pip/_internal/req/req_file.py
++++ b/src/pip/_internal/req/req_file.py
+@@ -496,11 +496,15 @@ def build_parser() -> optparse.OptionParser:
+ def join_lines(lines_enum: ReqFileLines) -> ReqFileLines:
+     """Joins a line ending in '\' with the previous line (except when following
+     comments).  The joined line takes on the index of the first line.
++
++    Only an unescaped trailing backslash continues the line: an even number of
++    trailing backslashes is a run of escaped ones, and is left as written.
+     """
+     primary_line_number = None
+     new_line: list[str] = []
+     for line_number, line in lines_enum:
+-        if not line.endswith("\\") or COMMENT_RE.match(line):
++        trailing_backslashes = len(line) - len(line.rstrip("\\"))
++        if trailing_backslashes % 2 == 0 or COMMENT_RE.match(line):
+             if COMMENT_RE.match(line):
+                 # this ensures comments are always matched later
+                 line = " " + line
+@@ -514,7 +518,7 @@ def join_lines(lines_enum: ReqFileLines) -> ReqFileLines:
+         else:
+             if not new_line:
+                 primary_line_number = line_number
+-            new_line.append(line.strip("\\"))
++            new_line.append(line[:-1])
+ 
+     # last line contains \
+     if new_line:
+diff --git a/tests/unit/test_req_file.py b/tests/unit/test_req_file.py
+index be46302..d82bb87 100644
+--- a/tests/unit/test_req_file.py
++++ b/tests/unit/test_req_file.py
+@@ -199,6 +199,24 @@ class TestJoinLines:
+         ]
+         assert expect == list(join_lines(lines))
+ 
++    @pytest.mark.parametrize(
++        "first, expected",
++        [
++            ("line 1\\", [(1, "line 1line 2")]),
++            ("line 1\\\\", [(1, "line 1\\\\"), (2, "line 2")]),
++            ("line 1\\\\\\", [(1, "line 1\\\\line 2")]),
++            ("line 1\\\\\\\\", [(1, "line 1\\\\\\\\"), (2, "line 2")]),
++        ],
++    )
++    def test_only_unescaped_backslash_continues(
++        self, first: str, expected: list[tuple[int, str]]
++    ) -> None:
++        assert expected == list(join_lines([(1, first), (2, "line 2")]))
++
++    def test_leading_backslashes_are_kept(self) -> None:
++        lines = [(1, "\\\\server\\share\\pkg \\"), (2, "--no-deps")]
++        assert [(1, "\\\\server\\share\\pkg --no-deps")] == list(join_lines(lines))
++
+ 
+ class LineProcessor(Protocol):
+     def __call__(
